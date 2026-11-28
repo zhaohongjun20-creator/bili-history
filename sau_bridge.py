@@ -17,7 +17,7 @@ from pathlib import Path
 
 import requests
 
-GITHUB_RELEASE_API = "https://api.github.com/repos/biliup/biliup/releases/latest"
+GITHUB_RELEASES_API = "https://api.github.com/repos/biliup/biliup/releases"
 RUNTIME_ROOT = Path.home() / ".social-auto-upload" / "tools" / "biliup"
 
 # 与 bili-autopost-sau 共享同一登录态（双副本各自 renew 会互相失效）。
@@ -100,32 +100,52 @@ def _version_path() -> Path:
     return _binary_path().with_name("version.txt")
 
 
-def _select_asset(assets: list[dict]) -> dict:
+def _cli_patterns() -> tuple[str, ...]:
     patterns = {
         "windows-x86_64": ("x86_64-windows.zip",),
         "linux-x86_64": ("x86_64-linux.tar.xz",),
+        "linux-aarch64": ("aarch64-linux.tar.xz",),
         "macos-x86_64": ("x86_64-macos.tar.xz",),
         "macos-aarch64": ("aarch64-macos.tar.xz",),
     }.get(_platform_key())
     if not patterns:
         raise RuntimeError(f"unsupported platform: {_platform_key()}")
-    for a in assets:
-        if any(p in a.get("name", "") for p in patterns):
-            return {"tag": "", "name": a["name"], "url": a.get("browser_download_url", "")}
+    return patterns
+
+
+def _pick_release(releases: list[dict]) -> dict:
+    """选最近一个仍带本平台 CLI 压缩包的 release。
+
+    ``/releases/latest`` 有时只有桌面安装包（v1.3.6 的 setup.exe / msi），
+    没有 ``biliupR-*-x86_64-*.tar.xz|zip``。安装包不能当投稿 CLI。
+    ``x86_64-linux.tar.xz`` 不会命中 musl 包（中间多了 ``-musl``）。
+    """
+    patterns = _cli_patterns()
+    for rel in releases:
+        tag = rel.get("tag_name", "")
+        for a in rel.get("assets") or []:
+            name = a.get("name", "")
+            low = name.lower()
+            if low.endswith((".msi", ".exe", ".whl")):
+                continue
+            if any(p in name for p in patterns):
+                return {"tag": tag, "name": name,
+                        "url": a.get("browser_download_url", "")}
     raise RuntimeError("no matching biliup release asset")
 
 
 def ensure_biliup_binary(force_check: bool = False) -> Path:
-    """确保 biliup 二进制存在：本地有则复用；否则查 GitHub 最新版下载。"""
+    """确保 biliup 二进制存在：本地有则复用；否则下载最近一个带 CLI 的 release。"""
     binary = _binary_path()
     if binary.exists() and not force_check:
         return binary
-    r = requests.get(GITHUB_RELEASE_API, headers={"User-Agent": "bili-autopost-sau"},
-                     timeout=30)
+    r = requests.get(GITHUB_RELEASES_API, params={"per_page": 10},
+                     headers={"User-Agent": "bili-autopost-sau"}, timeout=30)
     r.raise_for_status()
     payload = r.json()
-    asset = _select_asset(payload.get("assets", []))
-    tag = payload.get("tag_name", "")
+    releases = payload if isinstance(payload, list) else [payload]
+    asset = _pick_release(releases)
+    tag = asset["tag"]
     if binary.exists() and _version_path().read_text(encoding="utf-8").strip() == tag:
         return binary
     binary.parent.mkdir(parents=True, exist_ok=True)
@@ -200,7 +220,12 @@ def upload(video_path: str, title: str, desc: str, tags: list,
     if copyright_self:
         args += ["--copyright", "1"]
     else:
-        args += ["--copyright", "2", "--source", source_url or "https://www.pexels.com"]
+        source = (source_url or "").strip()
+        if not source:
+            raise UploadError(
+                "转载投稿必须给出史料来源 URL。"
+                "自制片请传 copyright_self=True；不要把来源写成图库站")
+        args += ["--copyright", "2", "--source", source]
     if cover:
         args += ["--cover", cover]
     result = _run(args, timeout=UPLOAD_TIMEOUT)

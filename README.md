@@ -15,8 +15,8 @@ config.yaml 主题池(30个, 状态机自动跳过已做/失败可恢复)
  → 配音四级链：CosyVoice2本地大模型(预设配方) → edge-tts云端神经 → Piper本地神经 → SAPI(默认禁用)
    （A/B 试听台: python tts_studio.py 出样音对比，--apply <名> 切换产线预设）
  → 质量闸门：神经音色全灭时宁缺毋滥，拒绝机械音上线
- → Wikimedia Commons 配图（主池策略省请求；仅 PD/CC 许可，逐一署名）
- → Ken Burns 四向运镜 + Twemoji 贴纸 + 转场轮换池(fade/dissolve/wipe/circle/black)
+ → Wikimedia Commons 配图（主池策略省请求；仅 Public domain / CC0 / CC BY / CC BY-SA，逐一署名）
+ → Ken Burns 四向运镜 + 转场池 fade/dissolve/fadeblack（贴纸默认关）
  → BGM sidechain ducking（旁白开口自动压低配乐）
  → 三步合成避 filter 死锁 → 字幕烧录(描边+阴影)
  → 成片自动质检(qc)：规格/音视频时长/静音削波/黑帧/字幕时间轴/封面
@@ -48,7 +48,7 @@ config.yaml 主题池(30个, 状态机自动跳过已做/失败可恢复)
 
 ```bash
 pip install -r requirements.txt
-cp .env.example .env             # 填 ZHIPU_API_KEY（GLM 免费模型即可）
+cp .env.example .env             # ZHIPU_API_KEY：审查；写稿走本地网关时再填 MAGPIE_KEY
 python autopost.py --dry-run     # 只出片不投稿，data/jobs/<id>/final.mp4 检查
 python autopost.py               # 完整发布(B站+战报)
 python autopost.py 15            # 指定主题池第15个
@@ -94,7 +94,7 @@ python character_shots.py path/to/brief.md -o path/to/out.md
 
 ## 合规设计
 
-- 史料图**只用 Wikimedia Commons PD/CC 授权**，简介逐一署名（文件/许可/作者）
+- 史料图**只用 Wikimedia Commons 的 Public domain、CC0、CC BY、CC BY-SA**，简介逐一署名（文件/许可/作者）。CC BY-NC / CC BY-ND 不收
 - BGM 为 Kevin MacLeod CC-BY 曲目，署名
 - 内容限定**历史**（二战战役/装备/人物），不涉当代时政
 - 抖音无公开上传 API，采用与 social-auto-upload 等开源项目一致的浏览器/客户端自动化路线

@@ -124,10 +124,11 @@ def make_srt(narrations: list, path: str) -> str:
         weights = [max(len(re.sub(r"\s", "", c)), 1) for c in cues]
         total_w = sum(weights)
         acc = 0.0
-        for c, w in zip(cues, weights):
+        for j, (c, w) in enumerate(zip(cues, weights)):
             start = t0 + dur * acc / total_w
             acc += w
-            end = t0 + dur * acc / total_w if c is not cues[-1] else t0 + dur
+            # 用下标判断末句。字符串 is 比较在相同句被驻留时会提前收束，字幕重叠。
+            end = t0 + dur if j == len(cues) - 1 else t0 + dur * acc / total_w
             idx += 1
             lines += [str(idx), f"{_fmt_ts(start)} --> {_fmt_ts(end)}", c, ""]
         t0 += dur
@@ -140,8 +141,30 @@ SUBTITLE_STYLE = ("FontName=Microsoft YaHei,FontSize=17,PrimaryColour=&H00FFFFFF
                   "OutlineColour=&H96000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=42,"
                   "Alignment=2")
 
-# 段落转场轮换池（xfade 纪录片向：溶解/擦除/圆形展开/黑场）
-DEFAULT_TRANSITIONS = ["fade", "dissolve", "wipeleft", "circleopen", "fadeblack"]
+# 与 config.yaml / 0.8.0 一致：纪录片只留溶解系。未传 styles 时也不回到擦除/圆形展开。
+DEFAULT_TRANSITIONS = ["fade", "dissolve", "fadeblack"]
+
+
+def _ffmpeg_subtitle_path(srt_path: str) -> str:
+    """给 subtitles 滤镜用的路径。盘符冒号会被当成选项分隔符。
+
+    能收成不含冒号的相对路径就用相对路径；否则把字幕拷到当前目录再烧，
+    避免 ``relative_to`` 在工作目录外抛错把合成阶段打断。
+    """
+    p = Path(srt_path)
+    posix = p.as_posix()
+    if ":" not in posix:
+        return posix
+    rel = ""
+    try:
+        rel = p.resolve().relative_to(Path.cwd().resolve()).as_posix()
+    except ValueError:
+        rel = ""
+    if rel and ":" not in rel:
+        return rel
+    dest = Path.cwd() / "_bili_burn.srt"
+    dest.write_bytes(p.read_bytes())
+    return dest.name
 
 
 def compose_final(section_files: list, bgm_path: str, srt_path: str,
@@ -203,10 +226,8 @@ def compose_final(section_files: list, bgm_path: str, srt_path: str,
     # 比固定音量 amix 层次感好得多——bgm_volume 变为"无人声时的铺底基线"
     style = subtitle_style or SUBTITLE_STYLE
     # subtitles 滤镜不接受盘符冒号（C: 被当参数分隔符；\: 转义与引号包裹
-    # 在本 ffmpeg 版本均实测无效）——含盘符时转相对 cwd 路径（产线实证可用形式）
-    srt_arg = Path(srt_path).as_posix()
-    if ":" in srt_arg:
-        srt_arg = Path(srt_path).resolve().relative_to(Path.cwd()).as_posix()
+    # 在本 ffmpeg 版本均实测无效）
+    srt_arg = _ffmpeg_subtitle_path(srt_path)
     fc_c = (f"[1:a]asplit=2[voice][key];"
             f"[2:a]volume={bgm_volume}[bg];"
             f"[bg][key]sidechaincompress=threshold=0.02:ratio=6:attack=150:release=900[bgd];"
@@ -219,9 +240,12 @@ def compose_final(section_files: list, bgm_path: str, srt_path: str,
              "-map", "[vout]", "-map", "[aout]",
              "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
              "-c:a", "aac", "-b:a", "192k", "-shortest", out_path]
+    burn = Path.cwd() / "_bili_burn.srt"
     try:
         subprocess.run(cmd_c, check=True, capture_output=True, timeout=3600)
     finally:
         Path(v_only).unlink(missing_ok=True)
         Path(a_only).unlink(missing_ok=True)
+        if srt_arg == burn.name:
+            burn.unlink(missing_ok=True)
     return out_path
