@@ -50,6 +50,24 @@ def test_find_resumable(tmp_path):
     assert Job.find_resumable(tmp_path / "jobs", "别的主题") is None
 
 
+def test_find_resumable_not_blocked_by_newer_stale_sibling(tmp_path):
+    """更晚创建但 manifest 已过期的别题目录，不能挡住同题仍在窗口内的续跑。"""
+    import os
+    import time
+    root = tmp_path / "jobs"
+    fresh = Job.create(root, "要续的题")
+    stale = Job.create(root, "别的题")
+    fresh_dir = root / "20260101_000000_aaaa"
+    stale_dir = root / "20260102_000000_bbbb"
+    fresh.dir.rename(fresh_dir)
+    stale.dir.rename(stale_dir)
+    old = time.time() - 72 * 3600
+    os.utime(stale_dir / "manifest.json", (old, old))
+    os.utime(fresh_dir / "manifest.json", None)
+    found = Job.find_resumable(root, "要续的题", max_age_hours=48)
+    assert found is not None and found.dir == fresh_dir
+
+
 def test_find_resumable_respects_age(tmp_path):
     import os, time
     job = Job.create(tmp_path / "jobs", "老任务")

@@ -134,6 +134,39 @@ def _account_file(cfg: dict) -> Path:
     return (ROOT / af).resolve() if af else sau_bridge._default_account_file()
 
 
+# 本地 magpie 网关未配置密钥时的默认 bearer。只在 api_key_env / api_key 都空时使用，
+# 避免已经在跑的机器因为没导出 MAGPIE_KEY 而整期写不出稿。
+_GATEWAY_FALLBACK_KEY = "magpie-codebuddy"
+
+
+def copywriter_api_key(cw: dict) -> str:
+    """写稿密钥。网关（base_url）读 copywriter.api_key_env 指向的环境变量。
+
+    config.yaml 写的是 api_key_env: MAGPIE_KEY。此前只看 api_key 字段，
+    环境变量里的钥匙从未被使用。直连智谱时仍用 ZHIPU_API_KEY。
+    """
+    if not cw.get("base_url"):
+        return os.environ.get("ZHIPU_API_KEY", "")
+    env_name = str(cw.get("api_key_env") or "").strip()
+    if env_name:
+        val = os.environ.get(env_name, "").strip()
+        if val and val.lower() not in preflight.PLACEHOLDER_VALUES:
+            return val
+    inline = str(cw.get("api_key") or "").strip()
+    if inline and inline.lower() not in preflight.PLACEHOLDER_VALUES:
+        return inline
+    return _GATEWAY_FALLBACK_KEY
+
+
+def _narration_audio(out_dir, index: int):
+    """段落旁白文件。wav/mp3 都看，取最近写入且非空的一份。"""
+    cands = [Path(out_dir) / f"sec_{index:02d}{ext}" for ext in (".wav", ".mp3")]
+    live = [p for p in cands if p.exists() and p.stat().st_size > 0]
+    if not live:
+        return None
+    return max(live, key=lambda p: p.stat().st_mtime_ns)
+
+
 # ── 阶段实现：已缓存则跳过，否则执行并写 manifest ──────────────────────
 
 def stage_script(job, topic, cfg, log) -> dict:
@@ -155,7 +188,10 @@ def stage_script(job, topic, cfg, log) -> dict:
     min_chars = vc["sections_min"] * c_lo
     try:
         _cw = cfg["copywriter"]
-        _key = (_cw.get("api_key") or "magpie-codebuddy")             if _cw.get("base_url") else os.environ.get("ZHIPU_API_KEY", "")
+        _key = copywriter_api_key(_cw)
+        if _cw.get("base_url") and _key == _GATEWAY_FALLBACK_KEY:
+            log.warning("写稿未读到环境变量 %s，使用网关默认 bearer",
+                        _cw.get("api_key_env") or "MAGPIE_KEY")
         _common = dict(model=_cw["model"],
                        temperature=_cw.get("temperature", 0.7),
                        base_url=_cw.get("base_url") or "")
@@ -356,13 +392,12 @@ def stage_narration(job, cfg, log) -> list:
     prev = (job.stage("narration") or {}).get("items") or []
     voices, missing = [], []
     for i, k in enumerate(keys):
-        ext = ".wav" if (narr.get("cosy") or {}).get("enable") else ".mp3"
-        p = Path(out_dir) / f"sec_{i:02d}{ext}"
-        if i < len(prev) and prev[i] == k and p.exists():
-            voices.append({"path": str(p), "key": k, "text": secs[i]["text"]})
+        found = _narration_audio(out_dir, i)
+        if found is not None and i < len(prev) and prev[i] == k:
+            voices.append({"path": str(found), "key": k, "text": secs[i]["text"]})
         else:
             missing.append(i)
-            voices.append({"path": str(p), "key": k, "text": secs[i]["text"]})
+            voices.append({"path": "", "key": k, "text": secs[i]["text"]})
     if not missing:
         log.info("配音全部复用缓存（%d段）", len(voices))
     else:
@@ -370,20 +405,31 @@ def stage_narration(job, cfg, log) -> list:
         job.mark_running("narration", stage_key)
         # 进度即时持久化：逐段补缺时每段完成就写 manifest（崩溃不丢已完成段）
         saved_items = list(prev) + [None] * max(0, len(keys) - len(prev))
+        produced = {}
         try:
+            cosy_ok = False
             if (narr.get("cosy") or {}).get("enable"):
-                narrator._synth_cosy_batch(
-                    [secs[i] for i in missing], out_dir, narr["cosy"],
-                    indices=missing)
+                try:
+                    paths = narrator._synth_cosy_batch(
+                        [secs[i] for i in missing], out_dir, narr["cosy"],
+                        indices=missing)
+                    for i, path in zip(missing, paths):
+                        produced[i] = path
+                        saved_items[i] = keys[i]
+                    cosy_ok = True
+                except Exception as e:
+                    # 配置默认打开 CosyVoice，但模型在仓库外。失败必须降到
+                    # edge → Piper，不能把整期卡在 narration。
+                    log.warning("CosyVoice2 失败，降级 edge→Piper（%s）", e)
+                    produced.clear()
+            if not cosy_ok:
                 for i in missing:
-                    saved_items[i] = keys[i]
-            else:
-                for i in missing:
-                    narrator.synth_section(
+                    actual = narrator.synth_section(
                         secs[i]["text"], str(Path(out_dir) / f"sec_{i:02d}.mp3"),
                         voice, narr["rate"], backend=narr.get("backend", "edge"),
                         zhipu=zhipu_cfg,
                         allow_sapi=bool(narr.get("allow_sapi_fallback", False)))
+                    produced[i] = actual
                     saved_items[i] = keys[i]
                     job.manifest["stages"]["narration"]["items"] = saved_items
                     job.save()
@@ -392,11 +438,13 @@ def stage_narration(job, cfg, log) -> list:
             job.save()
             job.mark_failed("narration", e)
             raise StageError("narration", e) from e
-        # 实际落盘后缀可能与计划不同（piper/sapi 产 wav），按存在文件校正
+        # 实际落盘后缀可能与计划不同（piper/sapi 产 wav，或 Cosy 降级成 mp3）
         for i in missing:
-            cand = [Path(out_dir) / f"sec_{i:02d}{e}" for e in (".mp3", ".wav")]
-            got = next((c for c in cand if c.exists()), None)
-            if got is None:
+            got = produced.get(i)
+            if not got or not Path(got).exists() or Path(got).stat().st_size <= 0:
+                alt = _narration_audio(out_dir, i)
+                got = str(alt) if alt else None
+            if not got:
                 job.mark_failed("narration", f"第{i}段缺失")
                 raise StageError("narration", f"配音第{i}段缺失（合成静默失败）")
             voices[i]["path"] = str(got)
@@ -897,9 +945,14 @@ def _ensure_magpie_gateway():
     s.close()
     magpie = Path.home() / ".local" / "bin" / "magpie.exe"
     if not magpie.exists():
+        alt = Path.home() / ".local" / "bin" / "magpie"
+        magpie = alt if alt.exists() else magpie
+    if not magpie.exists():
         return False
-    _sp.Popen([str(magpie), "web", "--gateway", "--no-open"],
-              creationflags=0x08000000)      # CREATE_NO_WINDOW
+    # creationflags 只在 Windows 上合法；在 POSIX 上传进去会直接抛错，日更起不来。
+    popen_kwargs = {"creationflags": 0x08000000} if os.name == "nt" else {
+        "start_new_session": True}
+    _sp.Popen([str(magpie), "web", "--gateway", "--no-open"], **popen_kwargs)
     import time as _t
     for _ in range(15):                      # 最多等 7.5s
         _t.sleep(0.5)

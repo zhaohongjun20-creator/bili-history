@@ -37,8 +37,21 @@ def _get_with_retry(params: dict) -> dict:
 
 
 def _license_ok(extmeta: dict) -> bool:
-    lic = (extmeta.get("LicenseShortName", {}) or {}).get("value", "").lower()
-    return any(lic.startswith(k) or lic == k for k in OK_LICENSES) or "public domain" in lic
+    """只收 Public domain / CC0 / CC BY / CC BY-SA。
+
+    ``startswith("cc by")`` 会把 CC BY-NC、CC BY-ND 一并放行（"cc by-nc"
+    以 "cc by" 开头）。非商用和禁止演绎不能进 Ken Burns 成片。
+    """
+    lic = (extmeta.get("LicenseShortName", {}) or {}).get("value", "").lower().strip()
+    if not lic:
+        return False
+    if any(k in lic for k in OK_LICENSES if k in ("public domain", "cc0")):
+        return True
+    norm = re.sub(r"[\s_]+", "-", lic)
+    if not norm.startswith("cc-by"):
+        return False
+    tags = set(re.findall(r"(?:^|-)(nc|nd|sa)(?=-|$)", norm.split(",")[0]))
+    return "nc" not in tags and "nd" not in tags
 
 
 # 通用战争词：不算有效匹配（查询只剩这些词时整单拒收——
@@ -83,10 +96,6 @@ def search_images(query: str, limit: int = 4) -> list:
         title_l = p["title"].lower()
         if toks and not any(t in title_l for t in toks):
             continue
-        key = " ".join(title_l.split(":")[-1].split()[:3])  # 系列图家族键
-        family[key] = family.get(key, 0) + 1
-        if family[key] > 2:
-            continue
         if not _license_ok(meta):
             continue
         ext = Path(urlparse(ii.get("url", "")).path).suffix.lower()
@@ -94,6 +103,12 @@ def search_images(query: str, limit: int = 4) -> list:
             continue
         w, h = ii.get("width", 0), ii.get("height", 0)
         if w < 640 or w <= h:          # 横图，Ken Burns 会放大补足
+            continue
+        # 同系列上限只计已经收下的图。先被许可/尺寸淘汰的不能占名额，
+        # 否则同一家族前两张是竖图或 NC，第三张合格横图会被丢掉。
+        key = " ".join(title_l.split(":")[-1].split()[:3])
+        family[key] = family.get(key, 0) + 1
+        if family[key] > 2:
             continue
         out.append({
             "title": p["title"],

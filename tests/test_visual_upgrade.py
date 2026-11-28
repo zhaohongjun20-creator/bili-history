@@ -43,6 +43,38 @@ def test_make_srt_ending_never_exceeds_total(tmp_path):
     assert last <= 5.001                 # 末条不超出该段总时长
 
 
+def test_make_srt_repeated_sentence_stays_ordered(tmp_path):
+    """相同两句不能因为字符串身份比较把第一条收束到段尾。"""
+    voices = [{"duration": 4.0, "text": "我们将战斗到底。我们将战斗到底。"}]
+    p = tmp_path / "t.srt"
+    make_srt(voices, str(p))
+    ends = re.findall(r"(\d+):(\d+):(\d+),(\d+) --> (\d+):(\d+):(\d+),(\d+)",
+                      p.read_text(encoding="utf-8"))
+
+    def _sec(parts):
+        return sum(int(x) * f for x, f in zip(parts, (3600, 60, 1, 0.001)))
+
+    spans = [(_sec(e[:4]), _sec(e[4:])) for e in ends]
+    assert len(spans) == 2
+    assert spans[0][1] <= spans[1][0] + 0.05
+    assert spans[1][1] <= 4.001
+
+
+def test_subtitle_filter_path_outside_cwd_drops_colon(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    other = tmp_path / "C:drive"
+    other.mkdir()
+    srt = other / "final.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n旁白\n", encoding="utf-8")
+    monkeypatch.chdir(work)
+    from src.slideshow import _ffmpeg_subtitle_path
+    arg = _ffmpeg_subtitle_path(str(srt))
+    assert ":" not in arg
+    assert (work / arg).read_text(encoding="utf-8").startswith("1\n")
+    (work / arg).unlink()
+
+
 def test_kenburns_has_easing():
     for mode in ("in", "out", "panright", "panleft"):
         expr = _kenburns(mode, 750)

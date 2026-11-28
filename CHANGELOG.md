@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+### 修复
+- **配图许可**：`cc by` 前缀不再放行 CC BY-NC / CC BY-ND。同系列上限只计已收下的图，
+  不合格的竖图或 NC 不再占掉后面的合格横图。
+- **配音降级**：`narrator.cosy.enable` 打开但 CosyVoice 不在本机时，产线改走
+  edge-tts → Piper，不再整期停在 narration。断点按最近写入的 wav/mp3 复用。
+- **写稿钥匙**：`copywriter.api_key_env`（`MAGPIE_KEY`）会传给网关。未设置时仍用
+  本地网关默认 bearer，已有机器不断更。
+- **断点续跑**：更新的、但 manifest 已过期的别题目录不再挡住同题仍可续的任务。
+- **投稿来源**：转载不再默认填一个图库站。自制片继续 `copyright_self=True`。
+- **biliup CLI**：最新 release 若只有桌面安装包（v1.3.6 的 setup.exe / msi），
+  改为在最近的 release 里找本平台的 `biliupR` 压缩包。musl 包不会被当成 gnu 包。
+- **字幕烧录**：工作目录外的盘符路径不再让 `relative_to` 打断合成。分句末条按
+  下标收束，不靠字符串身份比较。
+- 未传转场样式时的默认池与 0.8.0 一致，只留 fade / dissolve / fadeblack。
+
 ### 新增
 - **角色向测试片文档**（不进生产线）：`docs/brief到编号分镜提示词-模板.md`、
   `docs/生成提示词规则-连续表演.md`、`docs/交片检查-按镜切片.md`，

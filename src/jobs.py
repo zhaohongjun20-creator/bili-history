@@ -67,11 +67,14 @@ class Job:
             return None
         cutoff = time.time() - max_age_hours * 3600
         best = None
-        for d in sorted(root.iterdir(), reverse=True):
+        # 按目录名倒序（job_id 含创建时间）。不能因「更晚创建、但 manifest
+        # 已过期」的兄弟目录 break：同题任务可能名字更早、mtime 仍在窗口内
+        # （续跑会刷新 manifest）。过期的跳过，继续找。
+        for d in sorted((p for p in root.iterdir() if p.is_dir()), reverse=True):
             mf = d / "manifest.json"
             try:
-                if mf.stat().st_mtime < cutoff:
-                    break                                  # 目录按名倒序，更老的直接停
+                if not mf.is_file() or mf.stat().st_mtime < cutoff:
+                    continue
                 m = json.loads(mf.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
